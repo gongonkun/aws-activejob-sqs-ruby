@@ -43,9 +43,9 @@ module Aws
           @shutting_down = Concurrent::AtomicBoolean.new(false)
         end
 
-        def execute(message)
+        def execute(message, deadline: nil)
           @post_mutex.synchronize do
-            _execute(message)
+            _execute(message, deadline: deadline)
           end
         end
 
@@ -70,12 +70,16 @@ module Aws
 
         private
 
-        def _execute(message)
+        def _execute(message, deadline: nil)
           post_task(message)
+          true
         rescue Concurrent::RejectedExecutionError
           # no capacity, wait for a task to complete
           @task_complete.reset
-          @task_complete.wait
+          wait_timeout = remaining_timeout_from(deadline)
+          return false if wait_timeout&.zero?
+          return false unless @task_complete.wait(wait_timeout)
+
           retry
         end
 
@@ -110,6 +114,16 @@ module Aws
           return unless (hooks = self.class.lifecycle_hooks[event_name])
 
           hooks.each(&:call)
+        end
+
+        def remaining_timeout_from(deadline)
+          return nil unless deadline
+
+          [deadline - monotonic_now, 0].max
+        end
+
+        def monotonic_now
+          Process.clock_gettime(Process::CLOCK_MONOTONIC)
         end
 
         # run in the @error_handler_thread

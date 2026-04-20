@@ -74,6 +74,19 @@ module Aws
               executor.execute(msg) # second message enters queue
               executor.execute(msg) # third message triggers wait
             end
+
+            it 'returns false when the shutdown deadline is reached while waiting for capacity' do
+              task_complete_event = executor.instance_variable_get(:@task_complete)
+              allow(executor).to receive(:post_task).and_raise(Concurrent::RejectedExecutionError)
+              allow(executor).to receive(:monotonic_now).and_return(100.0)
+              expect(task_complete_event).to receive(:reset)
+              expect(task_complete_event).to receive(:wait).with(0.5).and_return(false)
+
+              result = executor.execute(msg, deadline: 100.5)
+
+              expect(result).to be(false)
+              executor.shutdown
+            end
           end
         end
 

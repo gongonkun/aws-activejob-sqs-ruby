@@ -81,7 +81,7 @@ module Aws
         QUEUE_CONFIGS = QUEUE_ENV_CONFIGS + %i[excluded_deduplication_keys]
 
         QUEUE_KEY_REGEX =
-          /AWS_ACTIVE_JOB_SQS_([\w]+)_(#{QUEUE_ENV_CONFIGS.map(&:upcase).join('|')})/.freeze
+          /AWS_ACTIVE_JOB_SQS_(\w+)_(#{QUEUE_ENV_CONFIGS.map(&:upcase).join('|')})/.freeze
 
         # Don't use this method directly: Configuration is a singleton class,
         # use {Aws::ActiveJob::SQS.config Aws::ActiveJob::SQS.config}
@@ -109,10 +109,12 @@ module Aws
         #   See the (SQS Visibility Timeout Documentation)[https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html]
         #
         # @option options [Integer] :shutdown_timeout
-        #   the amount of time to wait
-        #   for a clean shutdown.  Jobs that are unable to complete in this time
-        #   will not be deleted from the SQS queue and will be retryable after
-        #   the visibility timeout.
+        #   the total amount of time to budget after a shutdown signal is
+        #   received. This budget includes posting the current batch of
+        #   received messages to the executor and waiting for executing jobs to
+        #   finish. Messages that cannot be posted or completed in this time
+        #   will remain on the SQS queue and will be retryable after the
+        #   visibility timeout.
         #
         # @option options [Callable] :poller_error_handler and error handler to
         #   be called when the poller encounters an error running a job.  Called

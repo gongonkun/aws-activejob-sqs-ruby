@@ -224,8 +224,12 @@ RAILS_ENV=development bundle exec aws_active_job_sqs --queue default
 To see a complete list of arguments use `--help`.
 
 You can kill the process at any time with `CTRL+C` - the processor will attempt
-to shutdown cleanly and will wait up to `:shutdown_timeout` seconds for all
-actively running jobs to finish before killing them.
+to shutdown cleanly and will treat `:shutdown_timeout` as the total budget
+after the shutdown signal is received. This budget includes draining the
+currently received SQS batch into the executor and waiting for actively running
+jobs to finish. Messages that cannot be posted to the executor or completed
+within that budget remain on the queue and can be retried after the visibility
+timeout expires.
 
 **Note**: When running in production, its recommended that use a process
 supervisor such as [foreman](https://github.com/ddollar/foreman), systemd,

@@ -8,14 +8,20 @@ module Aws
       describe Poller do
         let(:queue_poller) { double(Aws::SQS::QueuePoller) }
         let(:msg) { double('SQSMessage', receipt_handle: '1234') }
-        let(:logger) { double(info: nil) }
+        let(:logger) { double }
         let(:sqs_client) { Aws::SQS::Client.new(stub_responses: true) }
         let(:executor) { double }
+        let(:signal_handlers) { {} }
 
         before do
+          allow(logger).to receive(:info)
           allow(ActiveSupport::Logger).to receive(:new).and_return(logger)
           allow(Aws::ActiveJob::SQS.config).to receive(:client).and_return(sqs_client)
+          allow(Aws::ActiveJob::SQS.config).to receive(:logger).and_return(nil)
           allow(Executor).to receive(:new).and_return(executor)
+          allow(Signal).to receive(:trap) do |signal, &block|
+            signal_handlers[signal] = block
+          end
         end
 
         describe '#initialize' do
@@ -40,11 +46,12 @@ module Aws
             expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
 
             expect(queue_poller).to receive(:poll).with(
-              {
+              hash_including(
                 skip_delete: true,
                 max_number_of_messages: 2, # from test app config file
-                visibility_timeout: 360 # from options
-              }
+                visibility_timeout: 360, # from options
+                before_request: kind_of(Method)
+              )
             )
 
             poller.run
@@ -65,11 +72,12 @@ module Aws
             expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
 
             expect(queue_poller).to receive(:poll).with(
-              {
+              hash_including(
                 skip_delete: true,
                 max_number_of_messages: 2, # from queue config in app config file
-                visibility_timeout: 360
-              }
+                visibility_timeout: 360,
+                before_request: kind_of(Method)
+              )
             )
 
             poller.run
@@ -80,11 +88,12 @@ module Aws
             expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
 
             expect(queue_poller).to receive(:poll).with(
-              {
+              hash_including(
                 skip_delete: true,
                 max_number_of_messages: 1,
-                visibility_timeout: 360
-              }
+                visibility_timeout: 360,
+                before_request: kind_of(Method)
+              )
             )
 
             poller.run
@@ -93,23 +102,88 @@ module Aws
           it 'polls for messages and executes them' do
             executor = double(Executor)
             expect(Executor).to receive(:new).and_return(executor)
+            allow(executor).to receive(:execute).and_return(true)
 
             expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
             expect(queue_poller).to receive(:poll) { |&block| block.call([msg, msg]) }
 
-            expect(executor).to receive(:execute).twice.with(instance_of(Aws::SQS::Message))
+            poller.run
+
+            expect(executor).to have_received(:execute).twice.with(instance_of(Aws::SQS::Message), deadline: nil)
+          end
+
+          it 'continues posting the current batch after shutdown is requested' do
+            allow(poller).to receive(:monotonic_now).and_return(100.0, 101.0, 102.0)
+            expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
+
+            execute_count = 0
+            expect(executor).to receive(:execute).twice do |_message, deadline:|
+              execute_count += 1
+              signal_handlers.fetch('TERM').call if execute_count == 1
+
+              expected_deadline = execute_count == 1 ? nil : 142.0
+              expect(deadline).to eq(expected_deadline)
+              true
+            end
+            expect(queue_poller).to receive(:poll) { |_options, &block| block.call([msg, msg]) }
+            expect(executor).to receive(:shutdown).with(40.0)
 
             poller.run
           end
 
+          it 'stops polling before the next request after shutdown is requested' do
+            allow(poller).to receive(:monotonic_now).and_return(100.0, 101.0)
+            expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
+
+            expect(queue_poller).to receive(:poll) do |options|
+              signal_handlers.fetch('TERM').call
+
+              result = catch(:stop_polling) do
+                options.fetch(:before_request).call(double('stats'))
+                :continued
+              end
+
+              expect(result).to be_nil
+            end
+            expect(executor).to receive(:shutdown).with(41.0)
+
+            poller.run
+          end
+
+          it 'stops posting the current batch when the shutdown timeout is exhausted' do
+            timed_poller = Poller.new(
+              queues: [:default],
+              visibility_timeout: 360,
+              shutdown_timeout: 0.5
+            )
+            allow(timed_poller).to receive(:monotonic_now).and_return(100.0, 101.0, 101.0)
+            expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
+
+            execute_count = 0
+            expect(executor).to receive(:execute).once do |_message, deadline:|
+              execute_count += 1
+              signal_handlers.fetch('TERM').call
+
+              expect(deadline).to be_nil
+              true
+            end
+            expect(queue_poller).to receive(:poll) { |_options, &block| block.call([msg, msg]) }
+            expect(executor).to receive(:shutdown).with(0)
+
+            timed_poller.run
+            expect(execute_count).to eq(1)
+            expect(logger).to have_received(:info).with(/Shutdown timeout reached before posting 1 message\(s\)/)
+          end
+
           it 'calls shutdown when interrupted' do
+            allow(poller).to receive(:monotonic_now).and_return(100.0, 100.0)
             executor = double(Executor)
             expect(Executor).to receive(:new).and_return(executor)
 
             expect(Aws::SQS::QueuePoller).to receive(:new).and_return(queue_poller)
             expect(queue_poller).to receive(:poll).and_raise(Poller::Interrupt)
 
-            expect(executor).to receive(:shutdown).with(42) # from options
+            expect(executor).to receive(:shutdown).with(42.0) # from options
             expect(poller).to receive(:exit) # no-op the exit
 
             poller.run

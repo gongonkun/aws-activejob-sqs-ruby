@@ -52,9 +52,11 @@ module Aws
         end
 
         def self.shutdown_timeout_option(opts, out)
-          doc = 'The amount of time to wait for a clean shutdown.  Jobs that ' \
-                'are unable to complete in this time will not be deleted from ' \
-                'the SQS queue and will be retryable after the visibility timeout.'
+          doc = 'The total amount of time to budget after a shutdown signal. ' \
+                'This includes draining the current batch into the executor and ' \
+                'waiting for executing jobs to finish. Messages that cannot be ' \
+                'posted or completed in this time will remain on the SQS queue ' \
+                'and will be retryable after the visibility timeout.'
           opts.on('-s', '--shutdown_timeout INTEGER', Integer, doc) do |a|
             out[:shutdown_timeout] = a
           end

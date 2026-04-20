@@ -1,6 +1,8 @@
 Unreleased Changes
 ------------------
 
+* Issue - Continue posting the current SQS batch during graceful shutdown until the shutdown timeout budget is exhausted.
+
 1.0.2 (2025-04-01)
 ------------------
 
